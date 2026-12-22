@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LPU UMS Admin</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#eef3fb;color:#10213f}
+.app{display:flex;min-height:100vh}nav{width:220px;background:#1446a0;padding:12px;flex:none}.hide nav{display:none}
+nav a{display:block;color:#fff;text-decoration:none;padding:8px 10px;border-radius:6px}nav a.on{background:#fff;color:#1446a0}
+main{flex:1;padding:16px;min-width:0}
+.card,dialog{background:#fff;border:1px solid #cdd9ee;border-radius:10px;padding:16px;margin-bottom:14px}
+dialog{width:min(700px,94vw);max-height:90vh;color:inherit}dialog::backdrop{background:#0b1a3899}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{padding:8px;border-bottom:1px solid #e1e9f5;text-align:left}th{cursor:pointer}
+input,select,textarea{padding:8px;border:1px solid #cdd9ee;border-radius:6px;font:inherit;width:100%}input[type=checkbox]{width:auto}
+button{background:#1446a0;color:#fff;border:0;border-radius:6px;padding:7px 12px;margin:2px;font:inherit;cursor:pointer}button.red{background:#b42318}button.green{background:#157347}
+.PENDING,.APPROVED,.REJECTED{color:#fff;border-radius:20px;padding:2px 9px;font-size:12px}.PENDING{background:#b35c00}.APPROVED{background:#157347}.REJECTED{background:#b42318}
+.bar{background:#1446a0;height:10px;border-radius:5px}img.ph{width:40px;height:40px;border-radius:50%;object-fit:cover}
+#msg{position:fixed;bottom:12px;right:12px;background:#10213f;color:#fff;padding:12px;border-radius:8px;display:none;z-index:9}
+@media(max-width:700px){.app{display:block}nav{width:100%}}
+</style></head><body>
+<div id="root">Loading…</div><dialog id="dlg"></dialog><div id="msg" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script>
+// Same project as the student site. Anon key only.
+const URL_='https://YOUR-PROJECT.supabase.co', KEY='YOUR-ANON-KEY';
+const store={getItem:k=>sessionStorage.getItem(k)??localStorage.getItem(k),setItem:(k,v)=>(localStorage.getItem('admin-remember')==='0'?sessionStorage:localStorage).setItem(k,v),removeItem:k=>{sessionStorage.removeItem(k);localStorage.removeItem(k)}};
+const recovering=location.hash.includes('type=recovery');
+const db=supabase.createClient(URL_,KEY,{auth:{storage:store,storageKey:'lpu-admin'}});
+const $=s=>document.querySelector(s), esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const ok=r=>{if(r.error)throw r.error;return r.data};
+const toast=t=>{$('#msg').textContent=t;$('#msg').style.display='block';setTimeout(()=>$('#msg').style.display='none',5000)};
+const date=v=>v?new Date(v).toLocaleDateString('en-IN'):'—';
+let me,user,S=[],admins=[],notes=[],F={},page=0,sort=['created_at',-1],live;
+const FIELDS={full_name:'Name',father_name:"Father's name",mother_name:"Mother's name",dob:'Date of birth',gender:'Gender',reg_no:'Registration no.',student_id:'Student ID',university:'University',course:'Course',specialization:'Specialization',admission_year:'Admission year',semester:'Semester',email:'Email',mobile:'Mobile',alt_mobile:'Alternate mobile',house:'House no.',street:'Street / village',city:'City',district:'District',state:'State',pin:'PIN',country:'Country'};
+const menu={dashboard:'Dashboard',pending:'Pending Registrations',all:'All Students',approved:'Approved Students',rejected:'Rejected Students',manage:'Registration Management',reports:'Reports & Analytics',export:'Export Data',notifications:'Notifications',profile:'Admin Profile',settings:'Settings',logout:'Logout'};
+
+async function fetchAll(t){let out=[];for(let i=0;;i+=1000){const d=ok(await db.from(t).select('*').range(i,i+999));out=out.concat(d);if(d.length<1000)return out}}
+async function load(){
+ const [r,p,a,n]=await Promise.all([fetchAll('registrations'),fetchAll('profiles'),fetchAll('admins'),db.from('notifications').select('*').order('id',{ascending:false}).limit(100).then(ok)]);
+ const by=Object.fromEntries(p.map(x=>[x.id,x]));
+ S=r.map(x=>({...by[x.user_id],...x}));admins=a;notes=n;me=a.find(x=>x.user_id===user.id);
+}
+const count=s=>S.filter(x=>x.status===s).length;
+const group=f=>Object.entries(S.reduce((o,x)=>{const k=f(x);o[k]=(o[k]||0)+1;return o},{})).sort();
+const chart=(t,d)=>{const m=Math.max(1,...d.map(x=>x[1]));return `<div class="card"><h3>${t}</h3>${d.map(([k,v])=>`<div>${esc(k)}: ${v}<div class="bar" style="width:${v/m*100}%"></div></div>`).join('')||'No data yet'}</div>`};
+const charts=()=>`<div class="grid">${chart('Registration statistics',group(x=>x.status))}${chart('Approved vs rejected',[['Approved',count('APPROVED')],['Rejected',count('REJECTED')]])}${chart('Monthly registrations',group(x=>x.created_at.slice(0,7)))}${chart('Course-wise students',group(x=>x.course))}</div>`;
+
+function rows(tab){
+ const q=(F.q||'').toLowerCase(), st={pending:'PENDING',approved:'APPROVED',rejected:'REJECTED'}[tab]||F.status;
+ return S.filter(x=>(!st||x.status===st)&&(!q||['full_name','email','reg_no','student_id','mobile'].some(k=>String(x[k]??'').toLowerCase().includes(q)))
+  &&['course','semester','admission_year'].every(k=>!F[k]||String(x[k])===F[k])
+  &&(!F.from||x.created_at.slice(0,10)>=F.from)&&(!F.to||x.created_at.slice(0,10)<=F.to))
+  .sort((a,b)=>String(a[sort[0]]).localeCompare(String(b[sort[0]]),undefined,{numeric:true})*sort[1]);
+}
+const act=(a,id,t,c='')=>`<button class="${c}" data-a="${a}" data-id="${id}">${t}</button>`;
+function table(tab){
+ const list=rows(tab), last=Math.max(0,Math.ceil(list.length/25)-1);page=Math.min(page,last);
+ const rej=tab==='rejected';
+ const head=[['full_name','Student'],['reg_no','Reg. no.'],['email','Email'],...(rej?[['rejection_reason','Reason'],['decided_at','Rejected on'],['decided_by','By']]:[['course','Course'],['semester','Sem'],['status','Status'],['created_at','Registered']])];
+ const cell=(x,k)=>k==='status'?`<span class="${x.status}">${x.status}</span>`:k==='created_at'||k==='decided_at'?date(x[k]):k==='decided_by'?esc(admins.find(a=>a.user_id===x[k])?.name):esc(x[k]);
+ return `<p>${list.length} record(s)</p><div class="scroll"><table><tr>${head.map(([k,l])=>`<th data-sort="${k}">${l}</th>`).join('')}<th>Actions</th></tr>${list.slice(page*25,page*25+25).map(x=>`<tr>${head.map(([k])=>`<td>${cell(x,k)}</td>`).join('')}<td>${act('view',x.user_id,'View')}${x.status==='PENDING'?act('approve',x.user_id,'Approve','green')+act('reject',x.user_id,'Reject','red'):''}${rej?act('reconsider',x.user_id,'Reconsider'):''}${tab==='pending'?'':act('edit',x.user_id,'Edit')+act('delete',x.user_id,'Delete','red')}</td></tr>`).join('')}</table></div>
+ <button data-a="prev">Previous</button> Page ${page+1} of ${last+1} <button data-a="next">Next</button>`;
+}
+const opts=(k,l)=>`<select data-f="${k}"><option value="">${l}</option>${[...new Set(S.map(x=>String(x[k])))].sort().map(v=>`<option ${F[k]===v?'selected':''}>${esc(v)}</option>`).join('')}</select>`;
+const filters=tab=>`<div class="grid"><input data-f="q" placeholder="Search name, email, reg no, ID, mobile" value="${esc(F.q)}">${tab==='all'?opts('status','All statuses'):''}${opts('course','All courses')}${opts('semester','All semesters')}${opts('admission_year','All years')}<label>From<input type="date" data-f="from" value="${F.from||''}"></label><label>To<input type="date" data-f="to" value="${F.to||''}"></label></div>`;
+const exportBtns=t=>['xlsx','csv','pdf'].map(f=>`<button data-a="export" data-id="${t}:${f}">${f.toUpperCase()}</button>`).join('');
+
+const current=()=>location.hash.slice(1) in menu?location.hash.slice(1):'dashboard';
+async function render(){
+ const p=current();
+ if(p==='logout'){await db.auth.signOut();user=null;S=[];notes=[];location.hash='';return loginPage()}
+ let h='';
+ if(['pending','all','approved','rejected'].includes(p))h=`<div class="card">${filters(p)}<div id="tbl">${table(p)}</div>${exportBtns(p)}</div>`;
+ if(p==='dashboard')h=`<div class="grid">${[['Total students',S.length],['Pending',count('PENDING')],['Approved',count('APPROVED')],['Rejected',count('REJECTED')],['New (last 7 days)',S.filter(x=>Date.now()-new Date(x.created_at)<6048e5).length],['Active (approved)',count('APPROVED')]].map(([l,v])=>`<div class="card">${l}<h2>${v}</h2></div>`).join('')}</div>`+charts();
+ if(p==='reports')h=charts();
+ if(p==='export')h=['all','pending','approved','rejected'].map(t=>`<div class="card">${menu[t]} ${exportBtns(t)}</div>`).join('');
+ if(p==='manage'){const log=ok(await db.from('audit_log').select('*').order('id',{ascending:false}).limit(200)),req=ok(await db.from('change_requests').select('*').order('id',{ascending:false}).limit(100));
+  const nm=id=>esc(S.find(x=>x.user_id===id)?.full_name||id);
+  h=`<div class="card"><h3>Correction requests</h3>${req.map(r=>`<p>${date(r.created_at)} · ${nm(r.user_id)}: ${esc(r.details)} ${act('edit',r.user_id,'Edit')}</p>`).join('')||'None'}</div><div class="card scroll"><h3>Audit log</h3><table>${log.map(l=>`<tr><td>${new Date(l.created_at).toLocaleString('en-IN')}</td><td>${esc(admins.find(a=>a.user_id===l.admin_id)?.name)}</td><td>${l.action}</td><td>${nm(l.student_id)}</td><td>${esc(l.detail)}</td></tr>`).join('')}</table></div>`}
+ if(p==='notifications')h=`<div class="card"><button data-a="read">Mark all read</button>${notes.map(n=>`<p>${n.is_read?esc(n.message):'<b>'+esc(n.message)+'</b>'} · ${new Date(n.created_at).toLocaleString('en-IN')}</p>`).join('')||'<p>No notifications</p>'}</div>`;
+ if(p==='profile'){const src=me.photo_path&&(await db.storage.from('photos').createSignedUrl(me.photo_path,3600)).data?.signedUrl;
+  h=`<div class="card">${src?`<img class="ph" src="${esc(src)}" alt="Admin photo">`:''}<p>${esc(user.email)}</p><form id="prof"><label>Name<input name="name" required value="${esc(me.name)}"></label><label>Photo<input type="file" name="photo" accept="image/jpeg,image/png"></label><button>Save profile</button></form></div>`}
+ if(p==='settings')h=`<div class="card"><form id="pw"><input type="password" name="password" minlength="8" required placeholder="New password"><button>Change password</button></form><p><label><input type="checkbox" data-a="notify" ${me.notify?'checked':''}> Show pop-up notifications</label></p><a href="#profile">Update profile</a> · <a href="#logout">Logout</a></div>`;
+ const unread=notes.filter(n=>!n.is_read).length;
+ $('#root').innerHTML=`<div class="app"><nav>${Object.entries(menu).map(([k,v])=>`<a href="#${k}" class="${k===p?'on':''}">${v}${k==='pending'?` (${count('PENDING')})`:k==='notifications'&&unread?` (${unread})`:''}</a>`).join('')}</nav><main><button data-a="side">☰ Menu</button><h2>${menu[p]}</h2>${h}</main></div>`;
+}
+
+function modal(html,onOk){const d=$('#dlg');d.innerHTML=`<form id="m">${html}<p id="err" role="alert"></p><p>${onOk?'<button>Confirm</button>':''}<button type="button" data-a="close">Close</button></p></form>`;d.onok=onOk;d.showModal()}
+const refresh=async t=>{await load();await render();if(t)toast(t)};
+const rpc=async(n,a,t)=>{ok(await db.rpc(n,a));await refresh(t)};
+
+async function exportData(tab,type){
+ await load();
+ const list=rows(tab), keys=[...Object.keys(FIELDS),'status','rejection_reason','created_at'];
+ if(!list.length)return toast('No records to export');
+ const safe=v=>/^[=+\-@]/.test(v??'')?"'"+v:v??'';
+ const data=list.map(x=>Object.fromEntries(keys.map(k=>[FIELDS[k]||k,safe(x[k])])));
+ if(type==='pdf'){const d=new jspdf.jsPDF('landscape'), c=['full_name','reg_no','email','course','semester','mobile','status'];
+  d.autoTable({head:[c.map(k=>FIELDS[k]||k)],body:list.map(x=>c.map(k=>x[k]??'')),styles:{fontSize:8}});d.save(tab+'.pdf')}
+ else{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(data),'Students');XLSX.writeFile(wb,`${tab}.${type}`)}
+}
+
+document.addEventListener('click',async e=>{
+ const th=e.target.dataset.sort;if(th){sort=[th,sort[0]===th?-sort[1]:1];$('#tbl').innerHTML=table(current());return}
+ const {a,id}=e.target.dataset;if(!a)return;
+ try{
+  const x=S.find(s=>s.user_id===id), who=x?`<h3>${esc(x.full_name)} (${esc(x.reg_no)})</h3>`:'';
+  if(a==='side')$('.app').classList.toggle('hide');
+  if(a==='close')$('#dlg').close();
+  if(a==='prev'||a==='next'){page=Math.max(0,page+(a==='next'?1:-1));$('#tbl').innerHTML=table(current())}
+  if(a==='export')await exportData(...id.split(':'));
+  if(a==='notify'){ok(await db.from('admins').update({notify:e.target.checked}).eq('user_id',user.id));await load()}
+  if(a==='read'){ok(await db.from('notifications').update({is_read:true}).eq('is_read',false));await refresh()}
+  if(a==='approve')modal(who+'<p>Approve this student?</p>',()=>rpc('decide',{sid:id,new_status:'APPROVED'},'Approved'));
+  if(a==='reject')modal(who+'<label>Rejection reason<textarea name="reason" required></textarea></label>',d=>rpc('decide',{sid:id,new_status:'REJECTED',reason:d.reason},'Rejected'));
+  if(a==='reconsider')modal(who+'<p>Move back to Pending? This is logged.</p>',()=>rpc('decide',{sid:id,new_status:'PENDING'},'Moved to Pending'));
+  if(a==='delete')modal(who+'<p>Delete this student\'s records permanently? The login account stays.</p>',async()=>{if(x.photo_path)ok(await db.storage.from('photos').remove([x.photo_path]));await rpc('delete_student',{sid:id},'Deleted')});
+  if(a==='view'){const src=x.photo_path&&(await db.storage.from('photos').createSignedUrl(x.photo_path,600)).data?.signedUrl;
+   modal(who+(src?`<img src="${esc(src)}" alt="Student photo" width="110">`:'')+`<p><span class="${x.status}">${x.status}</span> Submitted ${date(x.created_at)} ${esc(x.rejection_reason)}</p><div class="grid">${Object.entries(FIELDS).map(([k,l])=>`<div><small>${l}</small><br><b>${esc(x[k])||'—'}</b></div>`).join('')}</div>`)}
+  if(a==='edit'){if(!x)return toast('Student record not found');
+   modal(who+`<div class="grid">${Object.entries(FIELDS).filter(([k])=>k!=='email').map(([k,l])=>`<label>${l}<input name="${k}" value="${esc(x[k])}" type="${k==='dob'?'date':k==='semester'||k==='admission_year'?'number':'text'}" ${['student_id','alt_mobile'].includes(k)?'':'required'}></label>`).join('')}</div>`,d=>rpc('edit_student',{sid:id,data:d},'Saved'))}
+ }catch(err){toast(err.message)}
+});
+document.addEventListener('input',e=>{const k=e.target.dataset.f;if(!k)return;F[k]=e.target.value;page=0;$('#tbl').innerHTML=table(current())});
+document.addEventListener('submit',async e=>{
+ e.preventDefault();const f=e.target,d=Object.fromEntries(new FormData(f)),btns=f.querySelectorAll('button');
+ btns.forEach(b=>b.disabled=true);
+ try{
+  if(f.id==='login'){localStorage.setItem('admin-remember',d.remember?'1':'0');ok(await db.auth.signInWithPassword({email:d.email,password:d.password}));await start()}
+  if(f.id==='m'){await $('#dlg').onok(d);$('#dlg').close()}
+  if(f.id==='pw'){ok(await db.auth.updateUser({password:d.password}));f.reset();toast('Password changed')}
+  if(f.id==='prof'){const up={name:d.name};if(d.photo.size){up.photo_path=user.id+'/avatar';ok(await db.storage.from('photos').upload(up.photo_path,d.photo,{upsert:true,contentType:d.photo.type}))}ok(await db.from('admins').update(up).eq('user_id',user.id));await refresh('Profile saved')}
+ }catch(err){if(f.id==='m'&&$('#err'))$('#err').textContent=err.message;else toast(err.message)}
+ btns.forEach(b=>b.disabled=false);
+});
+function loginPage(){
+ $('#root').innerHTML=`<form id="login" class="card" style="max-width:380px;margin:60px auto"><h2>Admin login</h2><p><input name="email" id="em" type="email" required placeholder="Admin email"></p><p><input name="password" type="password" required placeholder="Password"></p><label><input type="checkbox" onchange="this.form.password.type=this.checked?'text':'password'"> Show password</label><br><label><input type="checkbox" name="remember"> Remember me</label><br><button>Login</button> <a href="#" id="forgot">Forgot password?</a></form>`;
+ $('#forgot').onclick=async e=>{e.preventDefault();const m=$('#em').value;if(!m)return toast('Enter your email first');const r=await db.auth.resetPasswordForEmail(m,{redirectTo:location.origin+location.pathname});toast(r.error?.message||'If the account exists, a reset link was sent')};
+}
+async function start(){
+ try{
+  user=(await db.auth.getSession()).data.session?.user;if(!user)return loginPage();
+  if(!ok(await db.rpc('is_admin'))){await db.auth.signOut();loginPage();return toast('This account is not an administrator')}
+  await load();if(recovering&&!live)location.hash='settings';
+  live??=db.channel('n').on('postgres_changes',{event:'INSERT',schema:'public',table:'notifications'},async p=>{
+   await load();if(me.notify)toast(p.new.message);
+   if(!$('#dlg').open&&['dashboard','pending','notifications'].includes(current()))render()}).subscribe();
+  await render();
+ }catch(e){toast(e.message)}
+}
+addEventListener('hashchange',()=>{if(user){F={};page=0;render().catch(e=>toast(e.message))}});
+start();
+</script></body></html>

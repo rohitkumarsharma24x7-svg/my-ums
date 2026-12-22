@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LPU UMS – Independent Student Portal</title>
+<style>
+:root{--blue:#1446a0;--ink:#10213f;--bg:#eef3fb;--card:#fff;--line:#cdd9ee}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--blue);color:#fff;padding:12px 20px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+a{color:var(--blue)}header a{color:#fff;margin-left:14px;text-decoration:none}
+main{max-width:1050px;margin:auto;padding:20px;min-height:75vh}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:20px;margin-bottom:16px}
+.narrow{max-width:440px;margin:auto}h1{line-height:1.15}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+label{display:block;font-size:14px;font-weight:600}
+input,select{width:100%;padding:10px;margin-top:4px;border:1px solid var(--line);border-radius:6px;font:inherit}
+input[type=checkbox]{width:auto;margin-right:8px}
+button,.btn{background:var(--blue);color:#fff;border:0;border-radius:6px;padding:10px 18px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block;margin-top:12px}
+button:disabled{opacity:.5}
+.app{display:grid;grid-template-columns:210px 1fr;gap:18px}
+nav a{display:block;padding:9px 12px;border-radius:6px;text-decoration:none}nav a.on{background:var(--blue);color:#fff}
+dt{font-size:13px;opacity:.7}dd{margin:0 0 10px;font-weight:600;overflow-wrap:anywhere}
+.photo{width:90px;height:90px;border-radius:50%;object-fit:cover}
+#msg{position:fixed;bottom:16px;right:16px;left:16px;max-width:420px;margin-left:auto;padding:12px;border-radius:8px;color:#fff;display:none}
+footer{text-align:center;padding:20px;font-size:14px}
+@media(max-width:700px){.app{grid-template-columns:1fr}nav{display:flex;overflow-x:auto;white-space:nowrap}}
+</style>
+</head>
+<body>
+<header><b>LPU UMS · Student Portal</b><span id="top"></span></header>
+<main id="view">Loading…</main>
+<div id="msg" role="status"></div>
+<footer>Independently operated student information portal. Not an official university website. Never enter your official university password here.<br><a href="#privacy">Privacy Policy</a> · <a href="#terms">Terms &amp; Conditions</a></footer>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ===== PUT YOUR SUPABASE VALUES HERE (anon key only, never service_role) =====
+const URL_='https://YOUR-PROJECT.supabase.co', KEY='YOUR-ANON-KEY';
+
+const store={getItem:k=>sessionStorage.getItem(k)??localStorage.getItem(k),
+ setItem:(k,v)=>(localStorage.getItem('remember')==='0'?sessionStorage:localStorage).setItem(k,v),
+ removeItem:k=>{sessionStorage.removeItem(k);localStorage.removeItem(k)}};
+const recovering=location.hash.includes('type=recovery');
+const db=supabase.createClient(URL_,KEY,{auth:{storage:store}});
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const toast=(t,bad)=>{const m=$('#msg');m.textContent=t;m.style.cssText='display:block;background:'+(bad?'#a61b1b':'#146c3a');setTimeout(()=>m.style.display='none',5000)};
+const ok=r=>{if(r.error)throw r.error;return r.data};
+let user,prof,reg,photo;
+
+// field: [name,label,type,optional]
+const personal=[['full_name','Full name'],['father_name',"Father's name"],['mother_name',"Mother's name"],['dob','Date of birth','date'],['gender','Gender','Female|Male|Other|Prefer not to say']];
+const academic=[['reg_no','Registration number'],['student_id','Student ID','text',1],['university','University name'],['course','Course'],['specialization','Specialization'],['admission_year','Admission year','number'],['semester','Current semester','number']];
+const contact=[['mobile','Mobile number','tel'],['alt_mobile','Alternate mobile','tel',1]];
+const address=[['house','House number'],['street','Street / village'],['city','City'],['district','District'],['state','State'],['pin','PIN code'],['country','Country']];
+
+const input=([n,l,t='text',opt],v='')=>{
+ const req=opt?'':'required';
+ if(t.includes('|'))return `<label>${l}<select name="${n}" ${req}><option value="">Select</option>${t.split('|').map(o=>`<option ${o===v?'selected':''}>${o}</option>`).join('')}</select></label>`;
+ const extra=t==='tel'?'pattern="\\+?[0-9]{10,13}" title="10 to 13 digits"':n==='pin'?'pattern="[A-Za-z0-9 \\-]{4,10}"':n==='semester'?'min="1" max="12"':n==='admission_year'?'min="1990" max="2027"':t==='password'?'minlength="8"':'maxlength="100"';
+ return `<label>${l}<input name="${n}" type="${t}" value="${esc(v)}" ${req} ${extra}></label>`};
+const inputs=(f,d={})=>`<div class="grid">${f.map(x=>input(x,d?.[x[0]]??(x[0]==='country'?'India':''))).join('')}</div>`;
+const details=(f,d)=>`<dl class="grid">${f.map(([n,l])=>`<div><dt>${l}</dt><dd>${esc(d?.[n])||'—'}</dd></div>`).join('')}</dl>`;
+const card=(t,b,c='')=>`<section class="card ${c}"><h2>${t}</h2>${b}</section>`;
+const form=(id,body,btn)=>`<form id="${id}">${body}<button>${btn}</button></form>`;
+const showPw='<label><input type="checkbox" onchange="document.querySelectorAll(\'[data-pw],[type=password]\').forEach(i=>{i.dataset.pw=1;i.type=this.checked?\'text\':\'password\'})">Show password</label>';
+const file='<label>Profile photo (JPG or PNG, under 2 MB)<input name="photo" type="file" accept="image/jpeg,image/png"></label>';
+const emailF=['email','Email address','email'], passF=['password','Password','password'], confF=['confirm','Confirm password','password'];
+
+async function load(){
+ user=(await db.auth.getSession()).data.session?.user;prof=reg=photo=null;
+ if(!user)return;
+ prof=ok(await db.from('profiles').select('*').eq('id',user.id).maybeSingle());
+ reg=ok(await db.from('registrations').select('*').eq('user_id',user.id).maybeSingle());
+ if(prof?.photo_path)photo=(await db.storage.from('photos').createSignedUrl(prof.photo_path,3600)).data?.signedUrl;
+}
+const img=()=>photo?`<img class="photo" src="${esc(photo)}" alt="Your profile photo">`:'';
+const statusView=()=>{
+ if(!reg)return card('No registration yet','<a class="btn" href="#register">Complete registration form</a>');
+ const t={PENDING:'Your registration has been submitted successfully. Your account is currently under review. Please wait for administrator approval.',APPROVED:'Your registration is approved. Your dashboard is unlocked.',REJECTED:'Your registration was rejected. Reason: '+esc(reg.rejection_reason||'Not provided')}[reg.status];
+ return card('Status: '+({PENDING:'Pending approval',APPROVED:'Approved',REJECTED:'Rejected'}[reg.status]),`<p>${t}</p><button id="refresh">Check again</button>`)};
+
+const pages={
+ home:()=>`<h1>Your student registration and records, in one place</h1><p>Create an account, submit your details once, and follow your approval status.</p><a class="btn" href="#login">Log in</a> <a class="btn" href="#signup">New student sign up</a>
+ <div class="grid" style="margin-top:24px">${card('Register online','<p>One form for personal, academic, contact and address details.</p>')}${card('Track approval','<p>See whether you are pending, approved or rejected.</p>')}${card('Manage your profile','<p>Keep contact details and photo up to date.</p>')}</div>${card('About this portal','<p>An independent portal for students. It is not run by or affiliated with any university.</p>')}`,
+ login:()=>card('Log in',form('login',inputs([emailF,passF])+showPw+'<label><input type="checkbox" name="remember" checked>Remember me</label>','Log in')+'<p><a href="#forgot">Forgot password?</a> · <a href="#signup">Create account</a></p>','narrow'),
+ signup:()=>card('Create account',form('signup',inputs([['full_name','Full name'],emailF,passF,confF])+showPw,'Create account'),'narrow'),
+ forgot:()=>card('Reset password',form('forgot',inputs([emailF]),'Send reset link'),'narrow'),
+ privacy:()=>card('Privacy Policy','<p>We collect the account, personal, academic, contact, address and photo details you submit, only to verify your registration and run this portal. They are stored with Supabase. You and authorised administrators can see them. We do not sell them. Ask the portal operator to correct or delete your data.</p>'),
+ terms:()=>card('Terms & Conditions','<p>Submit only your own, accurate details. False or duplicate registrations may be rejected or removed. Approval is at the administrator\'s discretion. This portal is independent and its records are not official university records.</p>'),
+ register:()=>reg?statusView():card('Student registration',form('register',
+  '<h3>Personal</h3>'+inputs(personal,{full_name:user.user_metadata.full_name})+file+
+  '<h3>Academic</h3>'+inputs(academic)+'<h3>Contact</h3><p>Email: '+esc(user.email)+'</p>'+inputs(contact)+'<h3>Address</h3>'+inputs(address)+
+  '<label><input type="checkbox" required>I accept the <a href="#terms" target="_blank">Terms</a></label><label><input type="checkbox" required>I consent to my data being processed as in the <a href="#privacy" target="_blank">Privacy Policy</a></label>','Submit registration')),
+ status:statusView,
+ dashboard:()=>card('Welcome, '+esc(reg.full_name),img()+details([['reg_no','Registration number'],['course','Course'],['semester','Current semester'],['status','Registration status']],reg))+card('Personal',details(personal,reg))+card('Academic',details(academic,reg))+card('Contact',details(contact,prof)),
+ profile:()=>card('My profile',img()+details(personal.concat(academic),reg))+card('Update contact, address and photo',form('profile',inputs(contact.concat(address),prof)+file,'Save changes')),
+ personal:()=>card('Personal details',details(personal,reg))+correction(),
+ academic:()=>card('Academic details',details(academic,reg))+correction(),
+ contact:()=>card('Contact information',`<p>Email: ${esc(user.email)}</p>`+details(contact.concat(address),prof)+'<a href="#profile">Edit these details</a>'),
+ settings:()=>card('Account',`<p>${esc(user.email)}</p><a class="btn" href="#password">Change password</a> <a class="btn" href="#logout">Log out</a>`)+card('Privacy',`<p>Only you and authorised administrators can see your records. <a href="#privacy">Read the policy</a>.</p>${photo?'<button id="nophoto">Remove profile photo</button>':''}`),
+ password:()=>card('Change password',form('password',inputs([passF,confF])+showPw,'Update password'),'narrow')
+};
+const correction=()=>card('Request a correction',form('correct',input(['details','What should change? An administrator will verify it.']),'Send request'));
+const menu={dashboard:'Dashboard',profile:'My Profile',personal:'Personal Details',academic:'Academic Details',contact:'Contact Information',status:'Registration Status',settings:'Settings',password:'Change Password',logout:'Logout'};
+
+async function render(){
+ try{
+  let p=location.hash.slice(1)||'home';
+  if(p==='logout'){ok(await db.auth.signOut());location.hash='login';return}
+  await load();
+  if(!pages[p])p='home';
+  const open=['home','login','signup','forgot','privacy','terms'];
+  if(!user&&!open.includes(p))p='login';
+  if(user&&['login','signup','forgot'].includes(p))p='dashboard';
+  if(user&&!open.includes(p)&&p!=='password'){
+   if(!reg)p='register';else if(reg.status!=='APPROVED')p='status'}
+  $('#top').innerHTML=user?'<a href="#dashboard">My portal</a><a href="#logout">Logout</a>':'<a href="#home">Home</a><a href="#login">Login</a><a href="#signup">Sign up</a>';
+  const body=pages[p]();
+  $('#view').innerHTML=user&&reg?.status==='APPROVED'&&menu[p]?`<div class="app"><nav>${Object.entries(menu).map(([k,v])=>`<a class="${k===p?'on':''}" href="#${k}">${v}</a>`).join('')}</nav><div>${body}</div></div>`:body;
+ }catch(e){$('#view').innerHTML=card('Could not load this page',`<p>${esc(e.message)}. Check your connection and Supabase setup, then reload.</p>`)}
+}
+
+async function upload(f){
+ if(!f?.size)return null;
+ if(f.size>2e6||!['image/jpeg','image/png'].includes(f.type))throw Error('Photo must be JPG or PNG under 2 MB');
+ const path=user.id+'/avatar';ok(await db.storage.from('photos').upload(path,f,{upsert:true,contentType:f.type}));return path;
+}
+const pick=(d,f)=>Object.fromEntries(f.map(([n])=>[n,d[n]?.trim()||null]));
+const match=d=>{if(d.password!==d.confirm)throw Error('Passwords do not match')};
+const actions={
+ async login(d){localStorage.setItem('remember',d.remember?'1':'0');ok(await db.auth.signInWithPassword({email:d.email,password:d.password}));location.hash='dashboard'},
+ async signup(d){match(d);const r=ok(await db.auth.signUp({email:d.email,password:d.password,options:{data:{full_name:d.full_name},emailRedirectTo:location.origin+location.pathname}}));
+  if(r.session)location.hash='register';else toast('Check your email to confirm your account, then log in.')},
+ async forgot(d){ok(await db.auth.resetPasswordForEmail(d.email,{redirectTo:location.origin+location.pathname}));toast('If that account exists, a reset link has been sent.')},
+ async password(d){match(d);ok(await db.auth.updateUser({password:d.password}));toast('Password updated');location.hash='dashboard'},
+ async register(d){const path=await upload(d.photo);
+  ok(await db.from('profiles').upsert({id:user.id,email:user.email,...pick(d,contact.concat(address)),...(path&&{photo_path:path})}));
+  ok(await db.from('registrations').insert({user_id:user.id,...pick(d,personal.concat(academic))}));
+  toast('Registration submitted');location.hash='status';render()},
+ async profile(d){const path=await upload(d.photo);ok(await db.from('profiles').update({...pick(d,contact.concat(address)),...(path&&{photo_path:path})}).eq('id',user.id));toast('Changes saved');render()},
+ async correct(d){ok(await db.from('change_requests').insert({user_id:user.id,details:d.details}));toast('Request sent');render()}
+};
+document.addEventListener('submit',async e=>{
+ e.preventDefault();const f=e.target,b=f.querySelector('button');b.disabled=true;
+ try{await actions[f.id](Object.fromEntries(new FormData(f)))}catch(x){toast(x.message,1)}
+ b.disabled=false;
+});
+document.addEventListener('click',async e=>{
+ if(e.target.id==='refresh'){await render();toast('Status updated')}
+ if(e.target.id==='nophoto'){try{ok(await db.storage.from('photos').remove([prof.photo_path]));ok(await db.from('profiles').update({photo_path:null}).eq('id',user.id));toast('Photo removed');render()}catch(x){toast(x.message,1)}}
+});
+db.auth.getSession().then(()=>{if(recovering)location.hash='password';addEventListener('hashchange',render);render()});
+</script>
+</body>
+</html>
